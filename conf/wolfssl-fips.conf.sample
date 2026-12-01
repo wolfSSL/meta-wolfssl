@@ -55,6 +55,7 @@ WOLFSSL_LICENSE ?= "WolfSSL_LicenseAgmt_JAN-2024.pdf"
 WOLFSSL_LICENSE_MD5 ?= ""
 
 # FIPS hash (set after first build - see instructions in commercial/README.md)
+# Length depends on the FIPS version (64 or 128 hex); an all-F placeholder is resized.
 FIPS_HASH = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
 
 # Optional: Custom bundle directory (uncomment to override default)

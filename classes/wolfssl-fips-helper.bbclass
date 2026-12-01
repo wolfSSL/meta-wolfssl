@@ -11,7 +11,8 @@
 
 # FIPS hash configuration
 WOLFSSL_FIPS_HASH_MODE ?= "auto"
-WOLFSSL_FIPS_PLACEHOLDER ?= "0000000000000000000000000000000000000000000000000000000000000000"
+# Hash hex length (64/96/128); detected at build time unless set here.
+WOLFSSL_FIPS_HASH_HEXLEN ?= ""
 
 python __anonymous() {
     # Set mode to manual for native/nativesdk builds
@@ -176,11 +177,45 @@ wolfssl_fips_capture_hash() {
     return 0
 }
 
+# Print the expected hash hex length: override, module header, verifyCore literal, then 64.
+wolfssl_fips_verifycore_hexlen() {
+    local len="${WOLFSSL_FIPS_HASH_HEXLEN}"
+
+    if [ -z "$len" ] && [ -f "${S}/wolfssl/wolfcrypt/fips_test.h" ]; then
+        local dsz=$(printf '#include <wolfssl/options.h>\n#include <wolfssl/wolfcrypt/settings.h>\n#include <wolfssl/wolfcrypt/fips_test.h>\nWOLFSSL_FIPS_PROBE_DIGEST_SIZE=FIPS_IN_CORE_DIGEST_SIZE\n' | \
+            ${CC} ${CPPFLAGS} ${CFLAGS} -I${B} -I${S} -E -P -x c - 2>/dev/null | \
+            sed -n 's/^WOLFSSL_FIPS_PROBE_DIGEST_SIZE=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p' | head -n1)
+        if [ -n "$dsz" ]; then
+            len=$(expr "$dsz" \* 2)
+        fi
+    fi
+
+    if [ -z "$len" ] && [ -f "${S}/wolfcrypt/src/fips_test.c" ]; then
+        local cur=$(sed -n 's/^"\([0-9A-Fa-f]*\)";.*$/\1/p' "${S}/wolfcrypt/src/fips_test.c" | head -n1)
+        len=$(printf '%s' "$cur" | wc -c | tr -d '[:space:]')
+    fi
+
+    if [ -z "$len" ] || [ "$len" -eq 0 ]; then
+        len=64
+    fi
+    echo "$len"
+}
+
+wolfssl_fips_placeholder() {
+    printf "%$1s" "" | tr ' ' 'F'
+}
+
+wolfssl_fips_is_hex() {
+    [ -n "$1" ] && ! printf '%s' "$1" | grep -q '[^0-9A-Fa-f]'
+}
+
 # Task: Capture FIPS hash (only runs for auto mode)
 do_wolfssl_fips_capture_hash() {
 
-    # Place a placeholder hash in fips_test.c before capturing
-    PLACEHOLDER_HASH="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    # Place a placeholder hash of the right length in fips_test.c before capturing
+    HASH_HEXLEN=$(wolfssl_fips_verifycore_hexlen)
+    PLACEHOLDER_HASH=$(wolfssl_fips_placeholder ${HASH_HEXLEN})
+    bbnote "FIPS in-core hash length for this module: ${HASH_HEXLEN} hex chars"
     bbnote "Setting placeholder hash in fips_test.c: ${PLACEHOLDER_HASH}"
 
     if [ -f "${S}/wolfcrypt/src/fips_test.c" ]; then
@@ -204,6 +239,11 @@ do_wolfssl_fips_capture_hash() {
     if [ ${rc} -ne 0 ] || [ -z "${CAPTURED_HASH}" ]; then
         bberror "Failed to capture wolfSSL FIPS hash (rc=${rc})"
         bbfatal "FIPS hash capture failed - cannot continue"
+    fi
+
+    CAPTURED_HEXLEN=$(printf '%s' "${CAPTURED_HASH}" | wc -c | tr -d '[:space:]')
+    if ! wolfssl_fips_is_hex "${CAPTURED_HASH}" || [ "${CAPTURED_HEXLEN}" -ne "${HASH_HEXLEN}" ]; then
+        bbfatal "Captured FIPS hash '${CAPTURED_HASH}' is not a ${HASH_HEXLEN} hex char hash (got ${CAPTURED_HEXLEN}) - cannot continue"
     fi
 
     # Display the captured hash
@@ -239,6 +279,18 @@ do_wolfssl_fips_capture_hash_manual() {
 
     if [ -z "${CAPTURED_HASH}" ]; then
         bbfatal "FIPS_HASH is not set in manual mode"
+    fi
+
+    HASH_HEXLEN=$(wolfssl_fips_verifycore_hexlen)
+    CAPTURED_HEXLEN=$(printf '%s' "${CAPTURED_HASH}" | wc -c | tr -d '[:space:]')
+    if [ "${CAPTURED_HEXLEN}" -ne "${HASH_HEXLEN}" ]; then
+        if ! printf '%s' "${CAPTURED_HASH}" | grep -q '[^Ff]' || ! printf '%s' "${CAPTURED_HASH}" | grep -q '[^0]'; then
+            # Resize an all-F / all-0 placeholder so the first-pass build still works
+            bbwarn "FIPS_HASH is a ${CAPTURED_HEXLEN} hex char placeholder but this FIPS module uses a ${HASH_HEXLEN} hex char hash; using a ${HASH_HEXLEN} char placeholder"
+            CAPTURED_HASH=$(wolfssl_fips_placeholder ${HASH_HEXLEN})
+        else
+            bbfatal "FIPS_HASH is ${CAPTURED_HEXLEN} hex chars but this FIPS module expects ${HASH_HEXLEN}. Rebuild with a placeholder FIPS_HASH to obtain the new hash, or use WOLFSSL_FIPS_HASH_MODE = \"auto\"."
+        fi
     fi
 
     # Display the configured hash
