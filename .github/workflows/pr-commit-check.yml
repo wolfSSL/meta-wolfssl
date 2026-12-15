@@ -1,0 +1,63 @@
+name: PR commit message checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [ '**' ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  commit-messages:
+    if: ${{ (github.repository_owner == 'wolfssl') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Full history but commits only: the checks read messages, not files.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: tree:0
+
+      - name: Reject AI attribution trailers
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Matches the org ruleset "No AI attribution trailers" so a PR fails here
+          # rather than being rejected at push time with a less obvious message.
+          # grep is line-oriented, so the ^ anchors mean a vendor name only counts
+          # inside an attribution trailer; prose that merely mentions a vendor or
+          # noreply@anthropic.com is not a violation.
+          pattern='(^[ \t]*(co-authored-by|signed-off-by):.*(claude|copilot|anthropic|cursor|devin|openai))'
+          pattern="$pattern"'|(^[ \t]*(co-authored-by|signed-off-by):.*\[bot\]@users\.noreply\.github\.com)'
+          pattern="$pattern"'|(^[ \t]*assisted-by:)'
+          pattern="$pattern"'|(generated with .*(claude|codex))'
+          fail=0
+          while IFS= read -r sha; do
+            [ -z "$sha" ] && continue
+            if git log -1 --format=%B "$sha" | grep -iE "$pattern" >/dev/null; then
+              echo "::error::Commit $sha contains a disallowed AI attribution trailer"
+              git log -1 --format='  %h %s' "$sha"
+              git log -1 --format=%B "$sha" | grep -inE "$pattern" | sed 's/^/    /'
+              fail=1
+            fi
+            author_email=$(git log -1 --format=%ae "$sha")
+            if echo "$author_email" | \
+               grep -iE '\[bot\]@users\.noreply\.github\.com$' >/dev/null; then
+              echo "::error::Commit $sha is authored by a bot account ($author_email)"
+              git log -1 --format='  %h %s' "$sha"
+              fail=1
+            fi
+          done < <(git rev-list "$BASE_SHA".."$HEAD_SHA")
+          if [ "$fail" -ne 0 ]; then
+            echo "One or more commits contain disallowed AI attribution; please amend them out."
+            exit 1
+          fi
+          echo "No disallowed AI attribution found."
