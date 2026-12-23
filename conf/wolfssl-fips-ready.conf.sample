@@ -40,6 +40,7 @@ WOLFSSL_SRC_DIR = ""
 WOLFSSL_LICENSE_MD5 ?= ""
 
 # FIPS hash (only needed for manual mode - set after first build)
+# Length depends on the FIPS version (64 or 128 hex); an all-F placeholder is resized.
 FIPS_HASH = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
 
 # ============================================================================
